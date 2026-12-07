@@ -106,6 +106,24 @@ uv run autoapply continue JOB [--autosubmit]       # finish an interrupted run: 
 `JOB` is a job id, an id prefix, or the posting URL. With more than one active
 user, pass `--user <id|email>`; with a single user it's inferred.
 
+**LLM provider.** Every LLM call (tailoring, `ask`, `cover`, resume parsing, the
+apply agent, the det engine's fallback) goes to OpenRouter by default, billed per
+call. To run on a Claude or ChatGPT subscription instead, sign in to that CLI once
+(`claude`, or `npm i -g @openai/codex && codex login`) and pick it per run or for
+good:
+
+```bash
+uv run autoapply --llm claude tailor               # `claude -p`, model CLAUDE_CLI_MODEL (default sonnet)
+uv run autoapply --llm codex apply JOB             # `codex exec`, model CODEX_CLI_MODEL (default: codex's)
+echo LLM_PROVIDER=claude >> auto-browse/.env       # every command, no flag
+```
+
+Each call is one stateless CLI run in an empty temp dir with your own CLAUDE.md,
+hooks and plugins off and the CLI's tools disabled; tool use (the browser, the
+resume editor) is relayed as JSON. Calls count against the plan's usage limits,
+and each one starts a CLI process, so a browser-agent run is slower than on the
+API. See `common/common/llm_cli.py`.
+
 ### 4. Other entry points
 
 ```bash

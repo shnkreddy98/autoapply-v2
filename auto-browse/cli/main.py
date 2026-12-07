@@ -52,6 +52,10 @@
     autoapply continue JOB [--autosubmit] [--engine agent|det|det+agent]
                                                        # finish an interrupted run in the open browser
 
+Every command takes --llm openrouter|claude|codex, before or after its name
+(`autoapply --llm claude tailor` or `autoapply tailor --llm claude`): claude / codex run each LLM call through `claude -p` / `codex exec`
+on your subscription instead of paid OpenRouter calls (common.llm_cli).
+
 JOB accepts a full job_id UUID, an unambiguous id prefix (4+ characters), or the
 job URL.
 
@@ -843,7 +847,7 @@ def cmd_tailor(args) -> int:
             if rc != 0:
                 print(
                     f"tailor worker exited {rc}\n"
-                    "hints: OPENROUTER_API_KEY set in ai-assist/dev.env "
+                    "hints: OPENROUTER_API_KEY set in ai-assist/dev.env (or --llm claude|codex signed in) "
                     "(this package's key is deliberately not inherited)? "
                     "LibreOffice installed (docx->pdf)?",
                     file=sys.stderr,
@@ -1561,10 +1565,32 @@ def _confirm_submitted(ask=termui.prompt) -> str | None:
 # parser
 
 
+_LLM_HELP = (
+    "where every LLM call goes: openrouter (paid API, the default), or claude / "
+    "codex to run `claude -p` / `codex exec` on your subscription. Default: "
+    "LLM_PROVIDER from the environment or .env"
+)
+
+
+def _accept_llm_everywhere(parser: argparse.ArgumentParser) -> None:
+    """--llm after the command name too (`autoapply tailor --llm codex`), not only
+    before it: that is where it was first typed, and argparse refused it. SUPPRESS
+    keeps a subcommand that did not get the flag from resetting the top-level one."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for child in action.choices.values():
+                child.add_argument(
+                    "--llm", choices=("openrouter", "claude", "codex"),
+                    default=argparse.SUPPRESS, help=_LLM_HELP,
+                )
+                _accept_llm_everywhere(child)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="autoapply", description="Job application pipeline CLI"
     )
+    p.add_argument("--llm", choices=("openrouter", "claude", "codex"), help=_LLM_HELP)
     sub = p.add_subparsers(dest="command", required=True)
 
     jobs = sub.add_parser("jobs", help="manage job postings")
@@ -1626,7 +1652,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="capture JDs + tailor resumes for all pending jobs",
         description="Captures JDs for jd_pending jobs (needs the playwright+proxy "
         "containers), then drains the tailoring queue via the ai-assist worker "
-        "(needs OPENROUTER_API_KEY + LibreOffice). Note: the worker drains ALL "
+        "(needs OPENROUTER_API_KEY or --llm claude|codex, + LibreOffice). Note: the worker drains ALL "
         "users' rows; --user only scopes the backfill and summary. Pass a JOB to "
         "re-tailor just that job; --label picks which base resume to tailor from "
         "(see: autoapply resume add / resume bases). --retry-failed only reaches "
@@ -1708,8 +1734,8 @@ def build_parser() -> argparse.ArgumentParser:
         "add",
         help="add a resume for a role (.docx, .odt or .md), parsed into that role's profile",
         description="Uploads the .docx under --label with a PDF rendering (LibreOffice) "
-        "for uploads, and parses it with the LLM (needs OPENROUTER_API_KEY; one paid "
-        "call) into the work history, education and skills used for that role. The "
+        "for uploads, and parses it with the LLM (needs OPENROUTER_API_KEY or --llm claude|codex; one "
+        "LLM call) into the work history, education and skills used for that role. The "
         "first role you add becomes your default. Prints any employer whose dates, or "
         "any current employer, disagrees with your other role resumes. Tailor with "
         "`autoapply tailor --label <label>`. An .odt or .md is converted to .docx first "
@@ -1748,7 +1774,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="answer a free-text application question for a job",
         description="Answers in the candidate's voice from the job's captured JD "
         "and the user's base resume, via ai-assist (needs OPENROUTER_API_KEY in "
-        "ai-assist/dev.env). Capped at --words, never uses em dashes. The answer "
+        "ai-assist/dev.env, or --llm claude|codex). Capped at --words, never uses em dashes. The answer "
         "goes to stdout so it can be piped or copied; the word count and the base "
         "resume used go to stderr. By default the base is whichever one the job was "
         "tailored from (autoapply tailor --label ...), so a role resume's experience "
@@ -1775,8 +1801,8 @@ def build_parser() -> argparse.ArgumentParser:
         "cover",
         help="write a cover letter for a job and attach it to the job",
         description="Writes a cover letter from the job's captured JD and your base "
-        "resume via ai-assist (needs OPENROUTER_API_KEY in ai-assist/dev.env; one "
-        "paid call), renders it to PDF and stores it with the job, replacing any "
+        "resume via ai-assist (needs OPENROUTER_API_KEY in ai-assist/dev.env or "
+        "--llm claude|codex; one LLM call), renders it to PDF and stores it with the job, replacing any "
         "earlier letter for it. The letter goes to stdout; the word count, the base "
         "resume used and the download path go to stderr. The base follows the job's "
         "tailoring like `ask`. `python -m tools.export_applications` copies the PDF "
@@ -1811,8 +1837,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Asks for the facts every application wants, with autofilled "
         "defaults, and saves them for your user. Role resumes are separate: add each "
         "with `autoapply resume add FILE --label <role>`. Passing --docx here "
-        "does both in one go: the resume is parsed (needs OPENROUTER_API_KEY; one paid "
-        "call), prefills your contact, and is stored as role --label.",
+        "does both in one go: the resume is parsed (needs OPENROUTER_API_KEY or --llm claude|codex; "
+        "one LLM call), prefills your contact, and is stored as role --label.",
     )
     pinit.add_argument(
         "--docx", help="a resume to parse and store as your first role (.docx, .odt or .md)"
@@ -1938,12 +1964,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cont.set_defaults(func=cmd_continue)
 
+    _accept_llm_everywhere(p)
     return p
 
 
 def main() -> None:
     termui.setup_logging()
     args = build_parser().parse_args()
+    if getattr(args, "llm", None):
+        # in the environment, not just this process: tailor / ask / cover run
+        # ai-assist as a subprocess, and it reads LLM_PROVIDER there
+        os.environ["LLM_PROVIDER"] = args.llm
     try:
         rc = args.func(args) or 0
     except SystemExit as exc:

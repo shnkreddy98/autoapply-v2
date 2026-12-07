@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict, List, Optional, Type
 import httpx
 from pydantic import BaseModel
 
+from common import llm_cli
 from custom_logging import get_logger
 from env import LLM_BASE_URL, MODEL, OPENROUTER_API_KEY
 
@@ -23,7 +24,8 @@ class AgentResult(BaseModel):
 
 class Agent:
     """
-    Base agent for OpenRouter/OpenAI-compatible LLM APIs.
+    Base agent for OpenRouter/OpenAI-compatible LLM APIs, or a subscription CLI
+    (`claude -p` / `codex exec`) when LLM_PROVIDER says so — see common.llm_cli.
 
     Supports tool calling, structured JSON output, multi-turn conversation,
     and exponential-backoff retry. Context is auto-compressed after each
@@ -121,6 +123,26 @@ class Agent:
 
         logger.error("All retry attempts failed")
         return None
+
+    async def _complete(self, payload: dict) -> Optional[dict]:
+        """One chat.completions turn as a response dict, None on failure (with
+        fatal_error set when retrying cannot help)."""
+        if not llm_cli.is_cli():
+            response = await self._call_llm_with_retry(payload)
+            return response.json() if response else None
+        # tool_choice "none" (the tailor's edit budget is spent) has no CLI flag: not
+        # describing the tools is what keeps the model from asking for more
+        tools = payload.get("tools") if payload.get("tool_choice") != "none" else None
+        try:
+            return await llm_cli.chat(
+                payload["messages"], tools, payload["model"],
+                json_mode="response_format" in payload,
+            )
+        except llm_cli.LLMCLIError as e:
+            # not signed in, usage limit, not installed: a retry gets the same answer
+            logger.error(str(e))
+            self.fatal_error = str(e)
+            return None
 
     def _tool_choice(self) -> str:
         return "auto"
@@ -233,8 +255,8 @@ class Agent:
             if self.response_format:
                 payload["response_format"] = {"type": "json_object"}
 
-            response = await self._call_llm_with_retry(payload)
-            if not response:
+            result = await self._complete(payload)
+            if not result:
                 if self.fatal_error:
                     logger.error(f"Aborting: {self.fatal_error}")
                     self.running = False
@@ -246,7 +268,6 @@ class Agent:
                 )
                 continue
 
-            result = response.json()
             message = result.get("choices", [{}])[0].get("message", {})
             output = message.get("content") or ""
             tool_calls = message.get("tool_calls") or []
