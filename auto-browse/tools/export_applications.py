@@ -4,7 +4,7 @@ Pulls the PDFs out of MinIO and lays them out one directory per role, then per c
 
     applications/2026-07-24/swe/nike/jane_doe.pdf
                                     /jane_doe_cover_letter.pdf  # if `autoapply cover` ran
-                                    /job.txt      # url, scores, what was tailored
+                                    /job.txt      # url, scores, what was tailored, the JD
                                /checkr/jane_doe.pdf
                                       /job.txt
                                /index.md          # every posting in this role
@@ -152,7 +152,7 @@ def ready_rows(
     with conn.cursor() as cur:
         cur.execute(
             "SELECT t.job_id, t.tailored_asset_id, t.resume_score, t.new_resume_score, "
-            "       t.job_match_summary, j.url, j.title, j.company, ra.label "
+            "       t.job_match_summary, j.url, j.title, j.company, j.jd_s3_key, ra.label "
             "FROM tailored_resumes t JOIN jobs j USING (job_id) "
             # LEFT so a tailoring whose base row is gone still exports (under unknown-role/)
             "LEFT JOIN resume_assets ra ON ra.id = t.base_asset_id "
@@ -188,6 +188,8 @@ def export(
 ) -> list[tuple[str, Path]]:
     """Write <root>/<role>/<company>/{filename,job.txt} plus a per-role index.md, and
     the job's cover letter as <stem>_cover_letter.pdf when `autoapply cover` made one.
+    job.txt ends with the captured JD, so the posting can still be read once it is
+    taken down (interview prep, or an offline check of what the resume was fitted to).
 
     Returns (role, path) per exported resume. The index is written per role, not at
     the root, so exporting one label never rewrites another label's index — you can
@@ -235,6 +237,12 @@ def export(
             f"resume    {dest.name}\n"
             f"cover     {cover.name if cover else '-'}\n\n"
             f"{row['job_match_summary'] or ''}\n"
+            + (
+                "\n---- job description ----\n\n"
+                + storage.get_bytes(row["jd_s3_key"]).decode("utf-8", errors="replace")
+                if row["jd_s3_key"]
+                else ""
+            )
         )
         index_lines.setdefault(role, []).append(
             f"- **{company}** — [{row['url']}]({row['url']}) — "
