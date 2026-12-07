@@ -614,6 +614,12 @@ def result_text(result: Any) -> str:
 
 
 def create_openrouter_client() -> AsyncOpenAI:
+    """The chat client for the agent. LLM_PROVIDER=claude|codex swaps in the
+    subscription CLI (common.llm_cli), which answers the same create() call."""
+    from common import llm_cli
+
+    if llm_cli.is_cli():
+        return llm_cli.Client()  # type: ignore[return-value]
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
         raise RuntimeError("OPENROUTER_API_KEY is not set. Add it to .env.")

@@ -137,12 +137,18 @@ def agent_handover(result: engine.RunResult, limit: int = 40) -> str:
 
 
 def openrouter_complete(model: str) -> Callable:
-    """async (messages) -> reply text, on the same OpenRouter settings as the agent."""
+    """async (messages) -> reply text, on the same settings as the agent: OpenRouter,
+    or the subscription CLI under LLM_PROVIDER=claude|codex."""
     from openai import AsyncOpenAI
 
     from agent.loop import OPENROUTER_BASE_URL
+    from common import llm_cli
 
-    client = AsyncOpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.getenv("OPENROUTER_API_KEY", ""))
+    client = (
+        llm_cli.Client()
+        if llm_cli.is_cli()
+        else AsyncOpenAI(base_url=OPENROUTER_BASE_URL, api_key=os.getenv("OPENROUTER_API_KEY", ""))
+    )
 
     async def complete(messages: list[dict]) -> str:
         resp = await client.chat.completions.create(model=model, messages=messages, temperature=0)

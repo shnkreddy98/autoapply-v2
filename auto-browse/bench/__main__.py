@@ -62,6 +62,11 @@ def preflight_model(model: str) -> str:
     RunPod server: every call 404'd and det scored exactly like --no-model."""
     import httpx
 
+    from common import llm_cli
+
+    if llm_cli.is_cli():
+        # a CLI has no /models listing; a bad model shows up on the first call instead
+        return f"cli:{llm_cli.provider()}"
     base = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
     hint = ("set OPENROUTER_BASE_URL=https://openrouter.ai/api/v1 and an OpenRouter OPENROUTER_API_KEY "
             "in auto-browse/.env; model ids: https://openrouter.ai/models")

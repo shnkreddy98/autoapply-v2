@@ -209,7 +209,12 @@ def _json_from_reply(reply: str) -> dict:
 
 
 def parse_resume_llm(text: str, model: str = PARSE_MODEL, client=None) -> ParsedResume:
-    """One structured-output call, one retry carrying the validation errors."""
+    """One structured-output call, one retry carrying the validation errors.
+    LLM_PROVIDER=claude|codex parses on the subscription CLI instead of OpenRouter."""
+    from common import llm_cli
+
+    if client is None and llm_cli.is_cli():
+        client = llm_cli.Client(sync=True)
     if client is None:
         from openai import OpenAI
 
@@ -238,7 +243,7 @@ def parse_resume_llm(text: str, model: str = PARSE_MODEL, client=None) -> Parsed
                 .choices[0]
                 .message.content
             )
-        except openai.APIError as err:
+        except (openai.APIError, llm_cli.LLMCLIError) as err:
             # a stopped self-hosted endpoint answers 404; say where, not a traceback
             raise SystemExit(
                 f"resume parse request failed ({type(err).__name__}: {err}) — "

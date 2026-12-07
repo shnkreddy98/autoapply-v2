@@ -8,7 +8,11 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
 MODEL = os.getenv("LLM_MODEL", "anthropic/claude-haiku-4-5")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 
-if "openrouter.ai" in LLM_BASE_URL and not OPENROUTER_API_KEY:
+# LLM_PROVIDER=claude|codex runs every call through that CLI on the user's
+# subscription (common.llm_cli); no key needed then.
+if os.getenv("LLM_PROVIDER", "openrouter").strip().lower() == "openrouter" and (
+    "openrouter.ai" in LLM_BASE_URL and not OPENROUTER_API_KEY
+):
     raise ValueError(
         "OPENROUTER_API_KEY is not set. Get a key at https://openrouter.ai/keys"
     )

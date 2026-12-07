@@ -1,5 +1,6 @@
 """export_applications copies a job's cover letter next to its resume, and only for
-jobs `autoapply cover` ran on. LocalFSStorage stands in for MinIO."""
+jobs `autoapply cover` ran on, and writes the captured JD into job.txt. LocalFSStorage
+stands in for MinIO."""
 
 from common import keys, repo
 from common.storage import LocalFSStorage
@@ -10,9 +11,13 @@ def _ready_tailoring(db, store, uid, base, url, company):
     job_id = repo.add_job_for_user(db, uid, url)
     key = keys.tailored_resume_key(str(uid), str(job_id))
     store.put_bytes(key, b"%PDF resume")
+    store.put_bytes(keys.jd_key(str(job_id)), f"{company} is hiring a Data Engineer.".encode())
     tailored = repo.insert_resume_asset(db, uid, "tailored", key, variant="pdf", job_id=job_id)
     with db.cursor() as cur:
-        cur.execute("UPDATE jobs SET company = %s WHERE job_id = %s", (company, job_id))
+        cur.execute(
+            "UPDATE jobs SET company = %s, jd_s3_key = %s WHERE job_id = %s",
+            (company, keys.jd_key(str(job_id)), job_id),
+        )
         cur.execute(
             "INSERT INTO tailored_resumes (user_id, job_id, base_asset_id, tailored_asset_id, "
             "status, resume_score, new_resume_score) VALUES (%s, %s, %s, %s, 'ready', 60, 80)",
@@ -45,5 +50,9 @@ def test_cover_letter_lands_next_to_the_resume(db, tmp_path):
     assert not (root / "swe/globex/jane_doe_cover_letter.pdf").exists()
     assert "cover     jane_doe_cover_letter.pdf" in (root / "swe/initech/job.txt").read_text()
     assert "cover     -" in (root / "swe/globex/job.txt").read_text()
+    # the JD travels with the resume: readable after the posting is taken down
+    assert (root / "swe/globex/job.txt").read_text().endswith(
+        "---- job description ----\n\nGlobex is hiring a Data Engineer."
+    )
     index = (root / "swe/index.md").read_text()
     assert "`initech/jane_doe.pdf` + `jane_doe_cover_letter.pdf`" in index
