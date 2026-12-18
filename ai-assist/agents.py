@@ -2,10 +2,12 @@ import logging
 
 from agent import Agent
 from env import MODEL, TAILOR_BULLETS, TAILOR_SKILL_LINES
+from grounding import ungrounded_terms
 from models import CoverLetter, QuestionAnswer, Resume, TailoredResume
 from prompts import SYSTEM_PROMPT_ANSWER, SYSTEM_PROMPT_COVER, SYSTEM_PROMPT_PARSE, system_prompt_tailor
 from textfmt import clean_answer, strip_dashes
 from tools import DocumentTools, ReplaceArgs
+from utils import docx_text
 
 DEFAULT_MAX_WORDS = 100
 
@@ -35,9 +37,14 @@ class ResumeTailorAgent(Agent):
     Tailors a resume .docx to a specific job description.
 
     Makes up to 1 + `bullets` + `skills` surgical replacements (the summary, the
-    weakest bullets — TAILOR_BULLETS by default — and the Skills lines that take the
-    JD's tools — TAILOR_SKILL_LINES) using the replace tool, then returns a
-    TailoredResume with before/after scores.
+    weakest bullets — TAILOR_BULLETS by default — and the Skills lines — up to
+    TAILOR_SKILL_LINES) using the replace tool, then returns a TailoredResume with
+    before/after scores.
+
+    Every edit is checked against the resume as it was before tailoring
+    (grounding.ungrounded_terms): one that names a tool, number or proper noun the
+    resume does not contain is refused, and the model is told which terms to drop.
+    A refusal does not use up an edit.
 
     Usage:
         doc_tools = DocumentTools("path/to/resume.docx")
@@ -54,13 +61,27 @@ class ResumeTailorAgent(Agent):
     ):
         self._replace_count = 0
         self._max_replacements = 1 + bullets + skills
+        self._job_description = ""
+        self.refused_terms: list[str] = []
         original_replace = document_tools.replace
+        # snapshot before any edit: grounding is against what the candidate wrote, so
+        # a term the model slipped in once cannot vouch for itself in a later edit
+        source_text = docx_text(document_tools.file)
 
         async def tracked_replace(args):
             # _tool_choice only gates the next request: a model that sends several
             # replace calls in one response would otherwise run past the limit
             if self._replace_count >= self._max_replacements:
                 return f"Refused: all {self._max_replacements} replacements are made. Output the JSON now."
+            unsupported = ungrounded_terms(args.replace_text, source_text, self._job_description)
+            if unsupported:
+                self.refused_terms += [t for t in unsupported if t not in self.refused_terms]
+                logger.info("refused ungrounded edit: %s", ", ".join(unsupported))
+                return (
+                    f"Refused: {', '.join(unsupported)} not found anywhere in the candidate's "
+                    "resume. Rewrite using only the tools, numbers and names the resume already "
+                    "contains. Leave a JD requirement out rather than claim it."
+                )
             result = await original_replace(args)
             # a search_text that missed (or matched twice) changed nothing in the file;
             # counting it would end the run with fewer real edits than asked for
@@ -77,16 +98,18 @@ class ResumeTailorAgent(Agent):
             tool_schemas={"replace": ReplaceArgs},
             temperature=0.7,
         )
-        self.document = document_tools.document
+        self.source_text = source_text
 
     def _tool_choice(self) -> str:
         # Stop offering the tool once every replacement has been made
         return "none" if self._replace_count >= self._max_replacements else "auto"
 
     async def tailor_resume(self, job_description: str) -> TailoredResume:
-        resume_text = "\n".join(
-            p.text for p in self.document.paragraphs if p.text.strip()
-        )
+        self._job_description = job_description
+        # docx_text, not document.paragraphs: the template keeps employers, titles and
+        # dates in tables, and without them the model cannot tell which job a bullet
+        # belongs to
+        resume_text = self.source_text
         query = f"""Resume starts here
 ---
 {resume_text}

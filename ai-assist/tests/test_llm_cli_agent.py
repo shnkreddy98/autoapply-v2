@@ -12,7 +12,7 @@ from common import testcli
 from tools import DocumentTools
 
 SUMMARY = "Software Engineer with 4 years building backend services."
-BULLET = "Built REST APIs in Python."
+BULLET = "Built REST APIs in Python and Spark."
 FINAL = {
     "role": "Data Engineer", "company_name": "Initech", "cloud": "aws",
     "resume_score": 60, "job_match_summary": "Moved Spark to the front.",
@@ -36,28 +36,31 @@ async def test_tailoring_runs_on_a_subscription_cli(tmp_path, monkeypatch, cli):
     monkeypatch.setenv("LLM_PROVIDER", cli)
     calls = testcli.install(tmp_path, monkeypatch, cli, [
         _call(SUMMARY, "Data Engineer with 4 years building Spark pipelines."),
-        _call(BULLET, "Built Spark ETL pipelines in Python."),
+        # ETL and Airflow are not on the resume: refused, and the model is told why
+        _call(BULLET, "Built Spark ETL pipelines in Python, scheduled by Airflow."),
+        _call(BULLET, "Built Spark pipelines and REST APIs in Python."),
         # the budget (summary + 1 bullet) is spent: the final turn is the JSON answer
         json.dumps(FINAL),
     ])
 
     out = await ResumeTailorAgent(DocumentTools(str(path)), bullets=1, skills=0).tailor_resume(
-        "Initech wants a Spark data engineer.")
+        "Initech wants a Spark data engineer who knows ETL and Airflow.")
 
     assert (out.company_name, out.resume_score, out.new_resume_score) == ("Initech", 60, 80)
     assert [p.text for p in Document(path).paragraphs] == [
         "Data Engineer with 4 years building Spark pipelines.",
-        "Built Spark ETL pipelines in Python.",
+        "Built Spark pipelines and REST APIs in Python.",
     ]
     runs = calls()
-    assert len(runs) == 3
+    assert len(runs) == 4
     # the model saw what its edits did, and was not offered the tool once they ran out
     assert "Successfully replaced" in runs[1]["stdin"]
-    assert runs[2]["stdin"].count("Successfully replaced") == 2
+    assert "Refused: ETL, Airflow not found anywhere in the candidate's resume" in runs[2]["stdin"]
+    assert runs[3]["stdin"].count("Successfully replaced") == 2
     prompt_of = (lambda r: r["argv"][r["argv"].index("--system-prompt") + 1]) if cli == "claude" \
         else (lambda r: r["stdin"])
     assert "# How to use tools" in prompt_of(runs[0])
-    assert "# How to use tools" not in prompt_of(runs[2])
+    assert "# How to use tools" not in prompt_of(runs[3])
 
 
 @pytest.mark.asyncio

@@ -1,35 +1,125 @@
 # autoapply-v2
 
-An AI-powered job search, apply, and tracking system that does the heavy lifting while you focus on other things.
+[![tests](https://github.com/shnkreddy98/autoapply-v2/actions/workflows/tests.yml/badge.svg)](https://github.com/shnkreddy98/autoapply-v2/actions/workflows/tests.yml)
 
----
+An LLM pipeline that finds job postings, tailors a resume to each one without
+inventing experience, and fills the application in a real browser. It stops at the
+final Submit for a person to review.
 
-## Features
+I built it for my own job search, and it has submitted 36 real applications across
+Greenhouse, Ashby, Workday, iCIMS and custom career sites. Most of the work
+went into the parts that make agents hard to trust: reliability on hostile pages,
+measuring behaviour instead of eyeballing it, and keeping the model's claims true.
 
-### Must Have
-- **Job Search** — aggregates results from Google and Brave search engines
-- **AI Resume Assist** — resume editing and scoring
-- **AI Apply Assist** — autonomous browser agent to fill and submit job applications
+```mermaid
+flowchart LR
+    search["search/<br/>Brave discovery,<br/>budget-capped"] --> db[("Postgres<br/>jobs · user_jobs · RLS")]
+    cli["autoapply CLI"] --> db
+    db --> capture["JD capture<br/>(browser)"]
+    capture --> queue[["tailor queue<br/>SKIP LOCKED"]]
+    queue --> tailor["ai-assist tailor<br/>+ grounding guard"]
+    tailor --> minio[("MinIO<br/>resumes · JDs")]
+    tailor --> apply{"apply"}
+    apply -->|det| det["det-autofill<br/>rules first,<br/>one-shot LLM fallback"]
+    apply -->|agent| proxy["pruning MCP proxy<br/>→ Playwright MCP"]
+    det --> review["pause before Submit<br/>(noVNC review)"]
+    proxy --> review
+```
 
-### Should Have
-- Login / Sign up, security, RBAC — Google Sign-In + per-user row-level security via `api/`
+## Design decisions
 
-### Could Have
-- Gmail subscription monitoring
-- Company career page scraping
-- OSS model support (via OpenRouter)
+**Give the model page text, not the accessibility tree.** Small models flail on a
+1,000-line ARIA snapshot and hallucinate element refs. The agent talks to a pruning
+MCP proxy (`auto-browse/proxy/`) that returns only the visible text of a page. When
+the model needs to act, it asks for the refs of specific labels (`fetch_aria`). Cheap
+models then fill forms reliably, at about $0.02 per application on the bench below.
 
----
+**Rules first, the LLM as a fallback.** `det-autofill/` classifies each form field
+from its attributes, label and section against a rule table mined from 1,465 real
+form fragments. It answers from the candidate's profile and calls the model once per
+page, only for the fields it could not resolve. The rules alone answer 85.5% of
+required fields, against an 80% CI gate.
+
+**Tailoring is grounded, and the code enforces it, not only the prompt.** The tailor
+rewrites a resume's summary, weakest bullets and Skills ordering for one JD through a
+`replace` tool. Every edit goes through `ai-assist/grounding.py`, a deterministic
+check that refuses any tool, metric or proper noun the base resume does not contain,
+and tells the model which terms to drop. Terms it refused are the JD requirements the
+candidate lacks, and they show up in `autoapply status` before you apply. An earlier
+prompt (#18) told the model to treat the JD's tools as ones the candidate had used,
+and it wrote a tool the candidate never touched into a real job's bullet. Removing
+that instruction was not enough, because a prompt is a request, not a guarantee. The
+guard is (see `ai-assist/tests/test_grounding.py`).
+
+**A person stays in the loop.** By default the agent stops before the final Submit;
+`--autosubmit` is an explicit opt-in. A captcha, an emailed code it cannot read, or
+a question only the candidate can answer sends a push notification with a noVNC link,
+and the run resumes on its own once the step is done. `autoapply continue JOB`
+resumes an interrupted run from the live page. The live ATS check refuses to click
+anything that reads like a final Submit.
+
+**Measure it.** There are three layers:
+- **Apply bench** (`auto-browse/bench/`): 20 local copies of real ATS forms, a
+  synthetic applicant, and an answer key per field. It scores what the form actually
+  received. A run where any model call failed is marked INVALID and left out of the
+  means, and an "unbacked" column counts personal facts an engine made up.
+- **Coverage gate** (`det-autofill/det_autofill/coverage.py`): rule coverage over
+  the mined fragments.
+- **Live ATS check** (`auto-browse/tools/ats_check.py`): one real posting per ATS,
+  filled up to (never past) Submit, to catch the real sites changing.
+
+**Multi-tenant from the schema up.** `jobs` is global and deduplicated by
+normalized URL; ownership lives in `user_jobs`, and Postgres row-level security
+isolates the per-user tables. Workers claim tailoring rows with
+`FOR UPDATE SKIP LOCKED`, so any number of them can run against one queue. `api/`
+adds Google Sign-In and sessions on top. It is built and tested, not deployed.
+
+**Model-agnostic.** Every LLM call goes through an OpenAI-shaped interface: OpenRouter
+(default), a self-hosted Ollama image (`open-model/`), or a Claude / ChatGPT
+subscription through `claude -p` / `codex exec`, where tool calls are relayed as JSON
+(`common/common/llm_cli.py`).
+
+## Results
+
+| What | Result | Reproduce |
+|---|---|---|
+| Rules-only fill, required fields (1,465 fragments, ~25 ATS) | **85.5%** answered, 87.2% matched (gate 80%) | `cd det-autofill && uv run python -m det_autofill.coverage` |
+| Apply bench, agent engine (DeepSeek V4.1 Flash), 20 sites | **95.6%** mean score, 99.4% of required fields, 20/20 submitted, $0.40 total | `cd auto-browse && uv run python -m bench run --engine agent --model deepseek/deepseek-v4.1-flash` |
+| Apply bench, det engine with no model | 67.5% mean score, free | `uv run python -m bench run --engine det --no-model` |
+| Apply bench, det + one-shot LLM | 71.3% mean score, 15 model calls | `uv run python -m bench run --engine det --model deepseek/deepseek-v4.1-flash` |
+
+Bench figures are from 2026-10-01. The gap between the engines is the current
+roadmap: the agent is accurate but makes ~40 model calls per form, while det is
+nearly free but loses on widgets it has no rule for yet (iCIMS, Workday,
+SmartRecruiters).
+
+## Engineering
+
+- Six Python packages, each with its own tests (650+ in total). CI discovers them
+  and runs one job per package against real Postgres and MinIO
+  (`.github/workflows/tests.yml`).
+- Tests run against a throwaway `jobs_test` database. `common.db` refuses to connect
+  to anything else under pytest, after an early fixture wiped the live database.
+- LLM paths are tested without network or keys: fake `claude` / `codex` executables
+  (`common/common/testcli.py`) and scripted model replies drive the real agents.
+- PRs read as write-ups of the failure they fix. For example, [#17](https://github.com/shnkreddy98/autoapply-v2/pull/17)
+  covers how an unanswered file chooser left the browser in a modal state, so a whole
+  batch read empty pages.
 
 ## Modules
 
-| Module | Description |
+| Module | What it owns |
 |---|---|
-| `search/` | Search API — fetches job listings from Google, Brave, and Gmail |
-| `auto-browse/` | Browser agent — CDP-based agent that autonomously applies to jobs; owns the `autoapply` CLI |
-| `ai-assist/` | AI utilities — resume editing, scoring, prompts, and LLM tooling |
-| `api/` | HTTP API — Google Sign-In, sessions, per-user data isolation (Postgres RLS) |
-| `common/` | Shared library — Postgres pool, MinIO storage, queue + repo helpers |
+| `auto-browse/` | the `autoapply` CLI, JD capture, the apply agent, the pruning MCP proxy, the apply bench |
+| `det-autofill/` | the deterministic form filler: field classifier, option matching, fill and verify |
+| `ai-assist/` | resume tailoring (with the grounding guard), application answers, cover letters |
+| `search/` | Brave-based job discovery with a monthly budget cap |
+| `api/` | FastAPI: Google Sign-In, sessions, per-user isolation through Postgres RLS |
+| `common/` | shared library: Postgres, RLS, MinIO storage, job queue, LLM CLI adapter |
+| `open-model/` | self-hosted, OpenAI-compatible Ollama image |
+| `db/init.sql` | the schema |
+
+Not built yet: a web UI (a dispatch-board frontend is in progress on a branch).
 
 ---
 
@@ -133,3 +223,15 @@ cd search && uv run python main.py
 # Multi-user HTTP API (Google Sign-In; see api/README.md)
 cd api && uv run uvicorn api.app:app
 ```
+
+### 5. Tests
+
+```bash
+docker compose up -d                       # Postgres + MinIO, as above
+cd ai-assist && uv run --dev pytest -q -rs # same in each package; CI runs exactly this
+```
+
+Fixtures create and truncate a separate `jobs_test` database and load `db/init.sql`
+into it; they never touch `jobs-db`. No API keys are needed: LLM paths run against
+scripted replies and fake CLIs. Browser tests in `auto-browse/` and `det-autofill/`
+need `uv run playwright install chromium` once.
