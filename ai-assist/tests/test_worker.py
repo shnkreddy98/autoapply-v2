@@ -131,3 +131,34 @@ async def test_real_tailor_e2e(tmp_path):
     assert Path(outcome.pdf_path).is_file()
     assert 0 <= outcome.resume_score <= 100
     assert 0 <= outcome.new_resume_score <= 100
+
+
+@pytest.mark.asyncio
+async def test_real_tailor_reports_what_grounding_left_out(tmp_path, monkeypatch):
+    """Terms the guard refused are the JD's asks the resume does not show; they go
+    into the match summary `autoapply status` prints, so the gap is seen before
+    applying."""
+    import agents
+    import word
+    from models import TailoredResume
+    from worker import real_tailor
+
+    class FakeAgent:
+        def __init__(self, doc_tools):
+            self.refused_terms = ["Temporal", "GCP"]
+
+        async def tailor_resume(self, jd):
+            return TailoredResume(role="AI Engineer", company_name="Acme", cloud="aws",
+                                  resume_score=62, new_resume_score=70,
+                                  job_match_summary="Led with the eval harness.")
+
+    async def fake_pdf(path):
+        return str(tmp_path / "out.pdf")
+
+    monkeypatch.setattr(agents, "ResumeTailorAgent", FakeAgent)
+    monkeypatch.setattr(word, "convert_docx_to_pdf", fake_pdf)
+    monkeypatch.setattr("tools.DocumentTools", lambda path: None)
+
+    outcome = await real_tailor(str(tmp_path / "base.docx"), "JD")
+    assert outcome.job_match_summary == (
+        "Led with the eval harness. Not on the resume, left out: Temporal, GCP.")

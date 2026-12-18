@@ -114,7 +114,13 @@ async def real_tailor(base_docx_path: str, jd_text: str) -> TailorOutcome:
     from word import convert_docx_to_pdf
 
     doc_tools = DocumentTools(base_docx_path)
-    result = await ResumeTailorAgent(doc_tools).tailor_resume(jd_text)
+    agent = ResumeTailorAgent(doc_tools)
+    result = await agent.tailor_resume(jd_text)
+    summary = result.job_match_summary
+    if agent.refused_terms:
+        # what the model tried to claim and the resume does not show: usually the JD's
+        # requirements the candidate lacks, worth seeing before applying
+        summary = f"{summary} Not on the resume, left out: {', '.join(agent.refused_terms)}."
     pdf_path = await convert_docx_to_pdf(base_docx_path)
     if not pdf_path:
         raise RuntimeError("docx->pdf conversion failed")
@@ -122,7 +128,7 @@ async def real_tailor(base_docx_path: str, jd_text: str) -> TailorOutcome:
         pdf_path=pdf_path,
         resume_score=round(result.resume_score),
         new_resume_score=round(result.new_resume_score),
-        job_match_summary=result.job_match_summary,
+        job_match_summary=summary,
         cloud=result.cloud,
         company_name=result.company_name,
         role=result.role,
